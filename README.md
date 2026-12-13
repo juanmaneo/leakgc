@@ -1,5 +1,8 @@
 # leakgc
 
+> [!WARNING]
+> **Work in progress.** Nothing here is stable yet: APIs, layout, and behavior can change at any time.
+
 `leakgc` adds a garbage collector to a program that does not have one. It runs the program under supervision, finds memory the program has leaked, and frees it in the running process. The program keeps running and never knows its memory was collected.
 
 The target is Wine and Windows game processes. Wine is only an argument, not a dependency, so the real Wine and a Rust port should both work. Wine integration is not built or tested yet (phase P6 in `PLAN.md`).
