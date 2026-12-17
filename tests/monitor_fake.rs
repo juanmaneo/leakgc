@@ -9,7 +9,7 @@ use std::collections::BTreeMap;
 use common::*;
 use leakgc::install::{DEFAULT_HINT, RECORDS_OFFSET, REGION_LEN};
 use leakgc::ledger::{ImageReport, Reachability, Site};
-use leakgc::monitor::Monitor;
+use leakgc::monitor::{Monitor, Settings};
 use leakgc::quarantine::POISON;
 use leakgc::ring::{CAPACITY, Kind, RECORD_LEN, Record};
 use nix::sys::signal::Signal;
@@ -63,11 +63,18 @@ fn hooked() -> Hooked {
 }
 
 fn hooked_every(collect_every: u64) -> Hooked {
+    hooked_with(Settings {
+        collect_every,
+        ..Settings::default()
+    })
+}
+
+fn hooked_with(settings: Settings) -> Hooked {
     let mut fake = Fake::new(static_image(), vec![trap(), seccomp(), trap()]);
     let pristine = fake.mem.clone();
     map_writable(&mut fake, STACK.0, STACK.1);
     map_line(&mut fake, DEFAULT_HINT, DEFAULT_HINT + REGION_LEN, "rwxp");
-    let mut monitor = Monitor::new(collect_every);
+    let mut monitor = Monitor::with_settings(settings);
     assert!(monitor.exec(&mut fake, pid()).is_empty());
     assert_eq!(
         fake.writes.len(),
@@ -1152,6 +1159,105 @@ fn a_check_poisons_the_unreached_block_it_holds() {
             }]
         }
     );
+}
+
+fn report_only() -> Hooked {
+    hooked_with(Settings {
+        collect_every: 0,
+        free: false,
+    })
+}
+
+#[test]
+fn the_default_settings_check_every_64_allocations_and_free() {
+    assert_eq!(
+        Settings::default(),
+        Settings {
+            collect_every: 64,
+            free: true
+        }
+    );
+}
+
+#[test]
+fn report_only_checks_and_reports_but_never_poisons_a_block() {
+    let mut h = report_only();
+    hold_a_block(&mut h);
+
+    h.monitor.trapped(&mut h.fake, pid(), None);
+
+    assert_eq!(h.fake.bytes(0x8000, 32), vec![0; 32], "nothing is poisoned");
+    let report = only(h.monitor.finish());
+    assert!(has_note(&report, "report-only: nothing is freed"));
+    assert_eq!(
+        report.reachability,
+        Reachability::Checked {
+            lost: vec![Site {
+                caller: CALLER,
+                blocks: 1,
+                bytes: 32
+            }]
+        }
+    );
+}
+
+#[test]
+fn report_only_never_asks_for_an_injected_free() {
+    let mut h = report_only();
+    hold_a_block(&mut h);
+    h.monitor.trapped(&mut h.fake, pid(), None);
+    let before = h.fake.regs;
+
+    assert!(!h.monitor.trapped(&mut h.fake, pid(), Some(libc::SYS_mmap)));
+    h.monitor.syscall_exited(&mut h.fake, pid());
+
+    assert_eq!(h.fake.regs, before);
+    assert!(h.fake.signals.is_empty());
+    let report = only(h.monitor.finish());
+    assert!(!has_note(&report, "freed "));
+}
+
+#[test]
+fn a_report_only_child_inherits_the_mode_without_poisoning() {
+    let mut h = report_only();
+    hold_a_block(&mut h);
+    let child = Pid::from_raw(101);
+    let writes = h.fake.writes.len();
+
+    h.monitor.forked(&mut h.fake, pid(), child);
+    assert!(!h.monitor.trapped(&mut h.fake, child, Some(libc::SYS_mmap)));
+    h.monitor.syscall_exited(&mut h.fake, child);
+
+    assert_eq!(h.fake.writes.len(), writes);
+    assert_eq!(h.fake.bytes(0x8000, 32), vec![0; 32]);
+    let reports = h.monitor.finish();
+    assert_eq!(reports.len(), 2);
+    for report in reports {
+        assert!(has_note(&report, "report-only: nothing is freed"));
+        assert!(matches!(report.reachability, Reachability::Checked { .. }));
+    }
+}
+
+#[test]
+fn a_program_can_free_a_reported_block_without_invalidating_the_ledger() {
+    let mut h = report_only();
+    hold_a_block(&mut h);
+    h.monitor.trapped(&mut h.fake, pid(), None);
+
+    program_frees_held_block(&mut h);
+
+    let report = only(h.monitor.finish());
+    assert_eq!(report.reachability, Reachability::Checked { lost: vec![] });
+}
+
+#[test]
+fn freeing_processes_carry_no_report_only_note() {
+    let mut h = with_a_held_block();
+    h.monitor.trapped(&mut h.fake, pid(), None);
+
+    let report = only(h.monitor.finish());
+
+    assert!(!has_note(&report, "report-only"));
 }
 
 #[test]

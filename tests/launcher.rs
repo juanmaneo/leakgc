@@ -17,6 +17,46 @@ fn no_arguments_prints_usage_and_exits_2() {
 }
 
 #[test]
+fn help_prints_the_options_and_exits_0() {
+    let output = leakgc().arg("--help").output().expect("run leakgc");
+    assert_eq!(output.status.code(), Some(0));
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("--report-only"), "{stdout}");
+    assert!(stdout.contains("--collect-every"), "{stdout}");
+}
+
+#[test]
+fn a_bad_option_names_itself_and_exits_2() {
+    let output = leakgc()
+        .args(["--bogus", "true"])
+        .output()
+        .expect("run leakgc");
+    assert_eq!(output.status.code(), Some(2));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("leakgc: unknown option --bogus"),
+        "{stderr}"
+    );
+    assert!(stderr.contains("usage: leakgc"), "{stderr}");
+}
+
+#[test]
+fn options_do_not_change_the_exit_code_of_the_command() {
+    let status = leakgc()
+        .args([
+            "--report-only",
+            "--collect-every",
+            "1",
+            "sh",
+            "-c",
+            "exit 9",
+        ])
+        .status()
+        .expect("run leakgc");
+    assert_eq!(status.code(), Some(9));
+}
+
+#[test]
 fn propagates_child_exit_code() {
     let status = leakgc()
         .args(["sh", "-c", "exit 23"])

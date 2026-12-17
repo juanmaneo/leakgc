@@ -19,7 +19,7 @@ use nix::sys::wait::{WaitPidFlag, WaitStatus, waitpid};
 use nix::unistd::Pid;
 
 use crate::maps;
-use crate::monitor::{COLLECT_EVERY, Monitor};
+use crate::monitor::{Monitor, Settings};
 use crate::trap;
 
 /// Set to any value to log each trapped call and a summary to stderr.
@@ -471,13 +471,23 @@ impl<T: Tracer> Session<'_, '_, T> {
     }
 }
 
-/// Runs `args` under supervision with the given tracer. Trap logging and the
-/// summary go to `log` when it is given. Returns the exit code `leakgc` should
-/// report.
+/// Runs `args` under supervision with the given tracer and the default
+/// settings. Trap logging and the summary go to `log` when it is given.
+/// Returns the exit code `leakgc` should report.
 pub fn supervise_with<T: Tracer>(
     tracer: &mut T,
     args: &[OsString],
     log: Option<&mut dyn Write>,
+) -> i32 {
+    supervise_with_settings(tracer, args, log, Settings::default())
+}
+
+/// [`supervise_with`] with explicit settings (P7).
+pub fn supervise_with_settings<T: Tracer>(
+    tracer: &mut T,
+    args: &[OsString],
+    log: Option<&mut dyn Write>,
+    settings: Settings,
 ) -> i32 {
     let stub = match tracer.spawn_stub(args) {
         Ok(pid) => pid,
@@ -494,7 +504,7 @@ pub fn supervise_with<T: Tracer>(
         tracees: BTreeSet::new(),
         traps: BTreeMap::new(),
         root_code: None,
-        monitor: Monitor::new(COLLECT_EVERY),
+        monitor: Monitor::with_settings(settings),
         early: BTreeSet::new(),
         announced: BTreeSet::new(),
         redelivered: BTreeMap::new(),
@@ -505,7 +515,7 @@ pub fn supervise_with<T: Tracer>(
 
 /// Runs `args` under supervision on the real operating system. Logging is on
 /// when [`LOG_ENV`] is set.
-pub fn supervise(args: &[OsString]) -> i32 {
+pub fn supervise(args: &[OsString], settings: Settings) -> i32 {
     let mut tracer = OsTracer;
     let mut stderr = io::stderr();
     let log: Option<&mut dyn Write> = if std::env::var_os(LOG_ENV).is_some() {
@@ -513,7 +523,7 @@ pub fn supervise(args: &[OsString]) -> i32 {
     } else {
         None
     };
-    supervise_with(&mut tracer, args, log)
+    supervise_with_settings(&mut tracer, args, log, settings)
 }
 
 fn siginfo_is_single_step(code: i32) -> bool {

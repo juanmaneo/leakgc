@@ -144,11 +144,14 @@ struct Process {
     /// Set while a dynamically linked process waits for its C library to be
     /// mapped, so that its hooks can be installed (P2b-4).
     awaiting_library: bool,
+    /// Whether unreached blocks are held and freed. Off in report-only mode (P7).
+    free: bool,
 }
 
 impl Process {
-    fn new(label: String) -> Self {
+    fn new(label: String, free: bool) -> Self {
         Process {
+            free,
             label,
             hook: None,
             cursor: 0,
@@ -333,6 +336,10 @@ impl Process {
         if after_library {
             self.notes.push("hooks were installed after the C library was mapped: allocations before that are not recorded".to_string());
         }
+        if !self.free {
+            self.notes
+                .push("report-only: nothing is freed by injection".to_string());
+        }
         if hook.internal.is_none() {
             let note = if hook.hooked.contains(&"free") {
                 NO_INTERNALS
@@ -409,7 +416,7 @@ impl Process {
         blocks: &[(u64, u64)],
         scan: &Scan,
     ) -> Result<(), String> {
-        if !injection_possible(hook) {
+        if !self.free || !injection_possible(hook) {
             return Ok(());
         }
         self.quarantine.update(tracer, pid, blocks, scan)
@@ -609,26 +616,55 @@ impl Process {
     }
 }
 
+/// What a run is told to do (P7). The default is the product behaviour: check
+/// every `COLLECT_EVERY` allocations, and free what the checks confirm (D40).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Settings {
+    /// Allocations between two reachability checks. Zero checks at every trapped call.
+    pub collect_every: u64,
+    /// Whether confirmed blocks are freed. When false, processes are checked and
+    /// reported, but no allocation is poisoned or freed. Hooks are still installed.
+    pub free: bool,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Settings {
+            collect_every: COLLECT_EVERY,
+            free: true,
+        }
+    }
+}
+
 /// The per-process state for a whole run.
 #[derive(Debug)]
 pub struct Monitor {
     states: BTreeMap<Pid, Process>,
     reports: Vec<ImageReport>,
     images: u64,
-    collect_every: u64,
+    settings: Settings,
     /// Crash report lines not yet taken by the supervisor (decision 3).
     alerts: Vec<String>,
 }
 
 impl Monitor {
     /// A monitor that checks a process once `collect_every` allocations have
-    /// been counted since its last check. Zero checks at every trapped call.
+    /// been counted since its last check, and frees what the checks confirm.
+    /// Zero checks at every trapped call.
     pub fn new(collect_every: u64) -> Self {
+        Monitor::with_settings(Settings {
+            collect_every,
+            ..Settings::default()
+        })
+    }
+
+    /// A monitor that follows `settings`.
+    pub fn with_settings(settings: Settings) -> Self {
         Monitor {
             states: BTreeMap::new(),
             reports: Vec::new(),
             images: 0,
-            collect_every,
+            settings,
             alerts: Vec::new(),
         }
     }
@@ -641,7 +677,10 @@ impl Monitor {
                 .push(old.archive("replaced by exec".to_string()));
         }
         self.images += 1;
-        let mut process = Process::new(format!("image {} (pid {})", self.images, pid.as_raw()));
+        let mut process = Process::new(
+            format!("image {} (pid {})", self.images, pid.as_raw()),
+            self.settings.free,
+        );
         let mut pending_signals = Vec::new();
         match install_hooks(tracer, pid, &mut pending_signals) {
             Ok(hook) => process.hooked(hook, false),
@@ -686,7 +725,7 @@ impl Monitor {
         if process.awaiting_library && syscall == Some(libc::SYS_mmap) {
             return true;
         }
-        let checked = process.allocations_since_check >= self.collect_every
+        let checked = process.allocations_since_check >= self.settings.collect_every
             && process.check(tracer, pid, drained);
         if checked && syscall.is_some_and(|nr| EXIT_CALLS.contains(&nr)) {
             process.inject_at_exit = process

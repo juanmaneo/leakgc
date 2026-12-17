@@ -274,6 +274,51 @@ fn static_binary_gets_its_unreached_blocks_freed_at_a_memory_call() {
     assert!(log.contains("by injected free calls"), "log:\n{log}");
 }
 
+/// The same program under `--report-only`: it is checked and its blocks are
+/// reported, and nothing is freed, so its drop is zero.
+#[cfg(target_env = "gnu")]
+#[test]
+fn report_only_leaves_the_leaked_blocks_alone() {
+    let fixture = build_c_named(
+        "leak_free_static.c",
+        "report_only_static",
+        &["-static", "-no-pie", "-O0", "-fno-builtin"],
+    );
+    let path = fixture.to_str().expect("UTF-8 path");
+
+    let (status, log) = run_leakgc(&["--report-only", path], &[("LEAKGC_LOG", "1")]);
+
+    assert_eq!(status.code(), Some(0), "log:\n{log}");
+    assert_eq!(drop_bytes(&log), 0, "log:\n{log}");
+    assert!(log.contains("live ok"), "log:\n{log}");
+    assert!(log.contains("report-only: nothing is freed"), "log:\n{log}");
+    assert!(!log.contains("by injected free calls"), "log:\n{log}");
+    assert!(log.contains("unreachable caller"), "log:\n{log}");
+}
+
+/// A larger `--collect-every` than the program has allocations means no check
+/// runs, so nothing is freed even without `--report-only`.
+#[cfg(target_env = "gnu")]
+#[test]
+fn a_large_collect_every_means_no_check_and_no_free() {
+    let fixture = build_c_named(
+        "leak_free_static.c",
+        "collect_every_static",
+        &["-static", "-no-pie", "-O0", "-fno-builtin"],
+    );
+    let path = fixture.to_str().expect("UTF-8 path");
+
+    let (status, log) = run_leakgc(
+        &["--collect-every", "1000000", path],
+        &[("LEAKGC_LOG", "1")],
+    );
+
+    assert_eq!(status.code(), Some(0), "log:\n{log}");
+    assert_eq!(drop_bytes(&log), 0, "log:\n{log}");
+    assert!(!log.contains("by injected free calls"), "log:\n{log}");
+    assert!(log.contains("not checked for reachability"), "log:\n{log}");
+}
+
 /// The bytes freed, from the fixture's `drop` line.
 fn drop_bytes(log: &str) -> u64 {
     let line = log

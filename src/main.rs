@@ -8,18 +8,27 @@
 
 use std::ffi::OsString;
 
+use leakgc::cli::{self, Cli, USAGE};
 use leakgc::{stub, supervisor};
 
 fn main() {
     let args: Vec<OsString> = std::env::args_os().skip(1).collect();
     let code = match args.split_first() {
-        None => {
-            eprintln!("usage: leakgc <command> [args...]");
-            eprintln!("example: leakgc wine game.exe");
-            2
-        }
         Some((first, rest)) if first == "__stub" => stub::run_stub(rest),
-        Some(_) => supervisor::supervise(&args),
+        _ => match cli::parse(&args) {
+            Cli::Run { settings, command } => supervisor::supervise(&command, settings),
+            Cli::Help => {
+                println!("{}", USAGE.join("\n"));
+                0
+            }
+            Cli::Invalid(message) => {
+                if !args.is_empty() {
+                    eprintln!("leakgc: {message}");
+                }
+                eprintln!("{}", USAGE.join("\n"));
+                2
+            }
+        },
     };
     std::process::exit(code);
 }
